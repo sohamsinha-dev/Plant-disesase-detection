@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Plant Disease Detection </title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root{
+      --bg:#0b1220; --fg:#e8eefc; --muted:#a7b3cc; --card:#111a2e; --accent:#5cc7ff; --ok:#4ade80; --warn:#f59e0b; --err:#f87171;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:Inter,sans-serif;background:var(--bg);color:var(--fg);line-height:1.5}
+    .container{max-width:1100px;margin:0 auto;padding:28px}
+    .app{display:grid;grid-template-columns:1.1fr 0.9fr;gap:24px}
+    @media (max-width: 960px){.app{grid-template-columns:1fr}}
+    .card{background:var(--card);border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:20px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+    .title{font-size:20px;font-weight:700;margin:0 0 10px}
+    .muted{color:var(--muted);font-size:13px}
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
+    .btn{appearance:none;border:1px solid rgba(255,255,255,.14);background:#14203a;color:var(--fg);padding:10px 14px;border-radius:12px;cursor:pointer;font-weight:600;transition:all 0.2s}
+    .btn:hover:not(:disabled){filter:brightness(1.2);border-color:var(--accent)}
+    .btn:disabled{opacity:0.5;cursor:not-allowed}
+    .btn-primary{background:linear-gradient(180deg,#2563eb,#1d4ed8);border-color:#1e40af}
+    .image-wrap{position:relative;display:flex;justify-content:center;align-items:center;min-height:340px;border:2px dashed rgba(255,255,255,.1);border-radius:14px;overflow:hidden;background:#0d1529}
+    .image-wrap img{max-width:100%;max-height:500px;display:block}
+    .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+    .chip{padding:6px 10px;background:#132443;border:1px solid rgba(255,255,255,.08);border-radius:999px;font-size:12px}
+    .progress{height:8px;background:#0f1a30;border-radius:10px;overflow:hidden}
+    .bar{height:100%;background:var(--accent);transition:width .4s ease}
+    table{width:100%;border-collapse:collapse}
+    th,td{padding:12px 8px;border-bottom:1px solid rgba(255,255,255,.06)}
+    .error-box{background:rgba(248,113,113,0.1);border:1px solid var(--err);color:var(--err);padding:12px;border-radius:8px;font-size:13px;margin-top:10px;display:none;white-space:pre-wrap}
+    .success{color:var(--ok)}
+    .pill{display:inline-flex;padding:6px 12px;border-radius:8px;background:#132443;font-size:13px;border:1px solid rgba(255,255,255,.1)}
+    input.mono-input{flex:1;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,.1);background:#080e1a;color:var(--fg);font-family:monospace}
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1 style="margin:0">🌿 Plant Disease Detection</h1>
+        <div class="muted">Local TensorFlow.js Inference</div>
+      </div>
+      <div style="display:flex;gap:10px">
+        <label class="btn" for="fileInput">Upload Image</label>
+        <button class="btn btn-primary" id="predictBtn" disabled>Predict Now</button>
+      </div>
+    </header>
+
+    <div class="app">
+      <section class="card">
+        <h2 class="title">1. Input Image</h2>
+        <div class="image-wrap" id="dropZone">
+          <img id="preview" style="display:none" />
+          <div id="dropHint" class="muted">Drag image here or use Upload button</div>
+        </div>
+        <input id="fileInput" type="file" style="display:none" accept="image/*" />
+        <div class="chips">
+          <span class="chip" id="imgInfo">No file selected</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="title">2. Model Configuration</h2>
+        <div style="display:grid;gap:15px">
+          <div style="display:flex;gap:10px;align-items:center">
+            <button class="btn" id="loadModelBtn">Load Model</button>
+            <span id="modelStatus" class="pill">Status: Idle</span>
+          </div>
+          
+          <div class="muted">Paths (Relative to this HTML file):</div>
+          <div style="display:flex;gap:10px">
+            <input id="modelPath" class="mono-input" value="model/model.json" placeholder="model.json path" />
+            <input id="labelsPath" class="mono-input" value="model/labels.json" placeholder="labels.json path" />
+          </div>
+
+          <div id="errorBox" class="error-box"></div>
+
+          <div id="resultsArea" style="display:none">
+            <h3 class="title" style="font-size:16px;margin-top:10px">Predictions</h3>
+            <table>
+              <thead><tr><th>Classification</th><th>Confidence</th></tr></thead>
+              <tbody id="predBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+<script>
+let model = null;
+let labels = [];
+
+const $ = id => document.getElementById(id);
+
+// --- 1. Load Model Logic (The Fix) ---
+async function loadModelAndLabels() {
+  const mPath = $('modelPath').value;
+  const lPath = $('labelsPath').value;
+  const status = $('modelStatus');
+  const errBox = $('errorBox');
+
+  errBox.style.display = 'none';
+  status.textContent = "Loading...";
+  
+  try {
+    // Attempt to load model (handles both Graph and Layers models)
+    model = await tf.loadGraphModel(mPath).catch(() => tf.loadLayersModel(mPath));
+    
+    // Attempt to load labels
+    const labelRes = await fetch(lPath);
+    if (!labelRes.ok) throw new Error(`Labels not found at ${lPath}`);
+    labels = await labelRes.json();
+
+    status.textContent = "Ready";
+    status.className = "pill success";
+    $('predictBtn').disabled = false;
+    console.log("Model loaded successfully");
+  } catch (err) {
+    status.textContent = "Error";
+    status.className = "pill";
+    errBox.style.display = 'block';
+    errBox.innerHTML = `<strong>Load Failed:</strong>\n1. Ensure folder name is exactly <b>${mPath.split('/')[0]}</b>\n2. Run via Local Server (Live Server)\n3. Check console (F12) for CORS errors.\n\nTechnical Details: ${err.message}`;
+  }
+}
+
+// --- 2. Image Processing ---
+function handleImage(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    $('preview').src = e.target.result;
+    $('preview').style.display = 'block';
+    $('dropHint').style.display = 'none';
+    $('imgInfo').textContent = `${file.name} ready`;
+  };
+  reader.readAsDataURL(file);
+}
+
+// --- 3. Prediction Logic ---
+async function predict() {
+  if (!model) return;
+  
+  const imgEl = $('preview');
+  if (!imgEl.src) { alert("Please upload an image first"); return; }
+
+  // Pre-processing
+  const tensor = tf.tidy(() => {
+    return tf.browser.fromPixels(imgEl)
+      .resizeNearestNeighbor([224, 224])
+      .toFloat()
+      .div(255.0)
+      .expandDims(0);
+  });
+
+  try {
+    const prediction = await model.predict(tensor);
+    const data = await prediction.data();
+    
+    // Map scores to labels
+    const results = Array.from(data)
+      .map((score, i) => ({ score, label: labels[i] || `Class ${i}` }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5);
+
+    renderResults(results);
+  } catch (err) {
+    $('errorBox').style.display = 'block';
+    $('errorBox').textContent = "Prediction Error: " + err.message;
+  } finally {
+    tensor.dispose();
+  }
+}
+
+function renderResults(results) {
+  const body = $('predBody');
+  body.innerHTML = '';
+  results.forEach(res => {
+    const pct = (res.score * 100).toFixed(2);
+    body.innerHTML += `
+      <tr>
+        <td>${res.label}</td>
+        <td>
+          <div style="font-size:11px">${pct}%</div>
+          <div class="progress"><div class="bar" style="width:${pct}%"></div></div>
+        </td>
+      </tr>`;
+  });
+  $('resultsArea').style.display = 'block';
+}
+
+// Event Listeners
+$('loadModelBtn').onclick = loadModelAndLabels;
+$('predictBtn').onclick = predict;
+$('fileInput').onchange = e => handleImage(e.target.files[0]);
+$('dropZone').onclick = () => $('fileInput').click();
+</script>
+</body>
+</html>
